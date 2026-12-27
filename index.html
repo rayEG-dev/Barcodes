@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Magazijn barcodes</title>
+<meta name="claude:search" content="A phone-sized tool that shows Code 128 barcodes on demand for warehouse work. Pick a shelf or bulk location with scroll wheels, pick a chute number, look up an example product, or type any code, and the barcode appears on a white label ready to scan. It keeps a history of recent codes. Also known as a barcode generator or location label app.">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#3f7a1e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one phone screen. A white shelf label on top always holds the barcode; the picker sits under it. */
+:root{--bg:#edf1e8;--surface:#fff;--ink:#17230f;--muted:#5a6950;--line:#c8d2bd;--accent:#3f7a1e;--on-accent:#fff;
+--display:"Barlow Condensed","Arial Narrow",sans-serif;--body:"Barlow",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f150b;--surface:#1a2313;--ink:#eaf0e3;--muted:#98a68c;--line:#2e3a24;--accent:#86c452;--on-accent:#0d1a05;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f150b;--surface:#1a2313;--ink:#eaf0e3;--muted:#98a68c;--line:#2e3a24;--accent:#86c452;--on-accent:#0d1a05;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:400 16px/1.4 var(--body);-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+#app{max-width:480px;height:100%;margin:0 auto;display:flex;flex-direction:column;padding:12px 16px 16px;gap:12px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+
+<style>
+.bar{display:flex;align-items:center;gap:10px;min-height:44px}
+.bar h1{font:700 28px/1 var(--display);white-space:nowrap;letter-spacing:.02em;text-transform:uppercase;margin:0;flex:1}
+.back{border:1px solid var(--line);background:var(--surface);border-radius:8px;height:44px;padding:0 14px;font-weight:600}
+</style>
+<header class="bar">
+  <h1 id="title">Barcodes</h1>
+</header>
+
+<style>
+/* The label is white with black bars in both themes so scanners always get full contrast. */
+.label{background:#fff;color:#000;border-radius:10px;border:3px solid #fff;border-left:10px solid var(--accent);padding:10px 12px 12px;display:flex;flex-direction:column;align-items:center;gap:4px;min-height:196px;justify-content:center}
+.label.virtual{border-color:#c62828}
+.label .top{align-self:stretch;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:32px}
+.label .copy{border:1px solid #999;background:#fff;color:#000;border-radius:6px;min-height:32px;padding:0 12px;font-weight:600;font-size:14px}
+.label .kind{font:600 13px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:#555}
+.label img{width:100%;height:112px;display:block;image-rendering:pixelated}
+.label .text{font:600 24px/1.1 var(--mono);letter-spacing:.04em;word-break:break-all;text-align:center}
+.label .empty{color:#666;text-align:center;font-size:15px;max-width:26ch}
+.err{color:#b3261e;font-weight:600;font-size:14px;margin:0;min-height:0}
+</style>
+<section class="label" id="stage" hidden aria-live="polite">
+  <div class="top"><span class="kind" id="stage-kind"></span><button class="copy" id="copy" type="button" hidden>Kopieer</button></div>
+  <img id="stage-img" hidden alt="Barcode">
+  <span class="text" id="stage-text"></span>
+  <span class="empty" id="stage-empty">Kies een code. De barcode verschijnt hier.</span>
+</section>
+<p class="err" id="err" role="alert" hidden></p>
+
+<style>
+.view{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex:1;min-height:0;max-height:420px}
+.tile{background:var(--surface);border:1px solid var(--line);border-left:8px solid var(--accent);border-radius:10px;padding:14px;text-align:left;display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-height:120px}
+.tile b{font:700 28px/1 var(--display);text-transform:uppercase;letter-spacing:.02em}
+.tile span{font:500 13px/1.2 var(--mono);color:var(--muted)}
+.wide{background:var(--ink);color:var(--bg);border:0;border-radius:10px;min-height:52px;font:700 22px/1 var(--display);letter-spacing:.06em;text-transform:uppercase}
+.go{background:var(--accent);color:var(--on-accent);border:0;border-radius:10px;min-height:56px;font:700 24px/1 var(--display);letter-spacing:.04em;text-transform:uppercase}
+.push{margin-top:auto}
+#hist-clear{background:none;color:var(--ink);border:1px solid var(--line)}
+.go small{font:600 18px/1 var(--mono);text-transform:none;letter-spacing:0;margin-left:6px}
+.hint{color:var(--muted);font-size:14px;margin:0}
+</style>
+<main class="view" id="v-home">
+  <div class="tiles">
+    <button class="tile" type="button" data-go="location"><b>Locatie<br>code</b><span>A-01-01 &middot; S-12</span></button>
+    <button class="tile" type="button" data-go="article"><b>Artikel<br>code</b><span>product &rarr; EAN</span></button>
+    <button class="tile" type="button" data-go="chute"><b>Chute<br>code</b><span>1&ndash;40 &middot; 60&ndash;66</span></button>
+    <button class="tile" type="button" data-go="custom"><b>Eigen<br>code</b><span>typ zelf iets</span></button>
+  </div>
+  <button class="wide" type="button" data-go="history">Geschiedenis</button>
+  <p class="hint">Zet de schermhelderheid hoog voor het scannen.</p>
+</main>
+
+<style>
+.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.seg button{border:0;background:none;min-height:40px;font-weight:600}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.wheels{display:flex;gap:8px;flex:none}
+.col{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.col h2{font:600 12px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:0;text-align:center}
+.wheel{position:relative;height:220px;overflow-y:auto;scroll-snap-type:y mandatory;background:var(--surface);border:1px solid var(--line);border-radius:10px;scrollbar-width:none;overscroll-behavior:contain;
+  background-image:linear-gradient(var(--accent),var(--accent));background-size:100% 44px;background-position:0 88px;background-repeat:no-repeat}
+.wheel::-webkit-scrollbar{display:none}
+.wheel ul{list-style:none;margin:0;padding:88px 0}
+.wheel li{height:44px;display:flex;align-items:center;justify-content:center;scroll-snap-align:center;font:500 20px/1 var(--mono);color:var(--muted);user-select:none}
+.wheel li.sel{color:var(--on-accent);font-weight:600;font-size:24px}
+.wheels.compact .wheel{height:132px;background-position:0 44px}
+.wheels.compact .wheel ul{padding:44px 0}
+.field{width:100%;min-height:52px;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:0 14px;font:500 20px/1 var(--mono)}
+.field::placeholder{color:var(--muted);font-family:var(--body);font-size:16px}
+</style>
+<main class="view" id="v-location" hidden>
+  <div class="seg" role="group" aria-label="Invoermethode">
+    <button type="button" id="mode-wheel" aria-pressed="true">Wiel</button>
+    <button type="button" id="mode-depr" aria-pressed="false">Virtueel</button>
+  </div>
+  <div class="wheels" id="loc-wheels"></div>
+  <div class="wheels" id="depr-wheels" hidden></div>
+  <button class="wide" type="button" data-go="">Menu</button>
+  <button class="go" type="button" id="loc-add">Bewaar in geschiedenis</button>
+</main>
+
+<main class="view" id="v-chute" hidden>
+  <div class="wheels" id="chute-wheels"></div>
+  <button class="wide" type="button" data-go="">Menu</button>
+  <button class="go" type="button" id="chute-add">Bewaar in geschiedenis</button>
+</main>
+
+<main class="view" id="v-custom" hidden>
+  <input class="field" id="custom-text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Typ een nummer of code" aria-label="Eigen code">
+  <button class="go" type="button" id="custom-go">Maak barcode</button>
+  <p class="hint">Letters, cijfers en gewone leestekens werken. De barcode bevat precies wat je typt.</p>
+  <button class="wide" type="button" data-go="">Menu</button>
+</main>
+
+<style>
+.sample{align-self:flex-start;font:600 12px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;background:var(--ink);color:var(--bg);padding:5px 8px;border-radius:4px}
+.list{flex:1;min-height:80px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.row{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;width:100%;border:0;border-bottom:1px solid var(--line);background:none;padding:10px 12px;text-align:left;min-height:52px}
+.row:last-child{border-bottom:0}
+.row .c{font:500 13px/1.2 var(--mono);color:var(--muted)}
+.row .n{font-weight:500;overflow-wrap:anywhere}
+.row .n small{display:block;font:500 12px/1.3 var(--mono);color:var(--muted)}
+#art-lock{display:flex;flex-direction:column;gap:12px}
+.link{align-self:flex-start;border:0;background:none;padding:6px 0;color:var(--muted);text-decoration:underline;font-size:14px}
+.sub{margin:0;padding:8px 12px;font:600 12px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line)}
+.row .l{font:600 13px/1.2 var(--mono)}
+.none{padding:16px;color:var(--muted);margin:0}
+</style>
+<main class="view" id="v-article" hidden>
+  <div class="seg" role="group" aria-label="Product zoeken">
+    <button type="button" id="art-search" aria-pressed="true">Zoeken</button>
+    <button type="button" id="art-byloc" aria-pressed="false">Op locatie</button>
+  </div>
+  <input class="field" id="q-name" autocomplete="off" spellcheck="false" placeholder="Vul naam in…" aria-label="Zoek op naam">
+  <div class="wheels compact" id="art-wheels" hidden></div>
+  <div class="list" id="art-list"></div>
+  <input class="field" id="q-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Vul code in…" aria-label="Zoek op artikelcode, locatie of EAN">
+  <div id="art-lock" hidden>
+    <p class="hint">Deze productlijst is beveiligd. Vul het wachtwoord één keer in; daarna onthoudt dit toestel het.</p>
+    <input class="field" id="art-pass" type="password" autocomplete="off" placeholder="Wachtwoord" aria-label="Wachtwoord productlijst">
+    <button class="go" type="button" id="art-unlock">Ontgrendel</button>
+  </div>
+  <p class="hint" id="art-info"></p>
+  <button class="link" type="button" id="art-forget" hidden>Wachtwoord vergeten op dit toestel</button>
+  <button class="wide" type="button" data-go="">Menu</button>
+</main>
+
+<main class="view" id="v-history" hidden>
+  <div class="list" id="hist-list"></div>
+  <button class="wide" type="button" data-go="">Menu</button>
+  <button class="wide" type="button" id="hist-clear">Geschiedenis wissen</button>
+</main>
+
+</div>
+
+<script src="jsbarcode.min.js"></script>
+<script>
+(function(){
+'use strict';
+var $=function(id){return document.getElementById(id)};
+var pad2=function(n){return String(n).padStart(2,'0')};
+function range(a,b,f){var o=[];for(var i=a;i<=b;i++)o.push(f?f(i):String(i));return o}
+
+/* ---------- Location zones: edit ranges here ---------- */
+/* known() says whether a wheel position is inside the range that physically exists today.
+   Positions outside it stay selectable: they may be virtual now and real later. */
+function shelf(letter,r1,r2,shown){return{id:letter,cols:['Rij','Niveau'],parts:[range(1,shown||r2,pad2),range(1,5,pad2)],
+  start:[r1-1,0],
+  fmt:function(p){return letter+'-'+p[0]+'-'+p[1]},known:function(p){return +p[0]>=r1&&+p[0]<=r2}}}
+function bulk(id,min,max,fmt){return{id:id,cols:['Tiental','Eenheid'],parts:[range(0,Math.floor(max/10)),range(0,9)],
+  fmt:function(p){return fmt(+p[0]*10+ +p[1])},known:function(p){var n=+p[0]*10+ +p[1];return n>=min&&n<=max}}}
+function bulkWord(letter,min,max){return bulk(letter,min,max,function(n){return letter+'-BULK-'+pad2(n)})}
+function floorRow(letter,max){return bulk(letter,1,max,function(n){return letter+'-'+pad2(n)})}
+var ZONES=[
+  shelf('A',1,19),
+  bulk('Ab',2,91,function(n){return 'A'+n}),
+  shelf('B',1,21),
+  shelf('C',1,22),
+  {id:'E.8',cols:['Rek','Pos.','Niveau'],parts:[range(1,8),['10','20','30','40','50'],['A','B','C','D','E','F']],fmt:function(p){return 'E.8.'+p[0]+'.'+p[1]+'.'+p[2]},known:function(){return true}},
+  shelf('F',2,20),
+  bulkWord('G',1,74),
+  shelf('H',1,19),
+  shelf('I',6,21),
+  bulkWord('J',2,97),
+  bulkWord('K',1,24),
+  shelf('D',9,9),
+  shelf('E',1,10,11),
+  floorRow('S',71),
+  floorRow('T',74),
+  floorRow('U',34),
+  floorRow('V',80)
+];
+/* Quick list of virtual locations: in the system, no physical spot. Add more here. */
+var DEPR=['A1','E-11-01'];
+var CHUTES=range(1,40).concat(range(60,66));
+
+/* ---------- Products: loaded from products.json, which sits next to this file ---------- */
+var PRODUCTS=[],prod={state:'loading'},prodFile=null,PASS='magazijn-barcodes-pass';
+function setRows(rows,f){
+  PRODUCTS=rows.map(function(r){return{code:String(r[0]),short:r[1]||'',name:r[2]||'',size:r[3]||'',loc:r[4]||'',ean:String(r[5])}});
+  prod={state:'ok',updated:f.updated,enc:!!f.enc};renderProducts();
+}
+function bytes(b64){var b=atob(b64),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+function decrypt(f,pass){
+  return crypto.subtle.importKey('raw',new TextEncoder().encode(pass),'PBKDF2',false,['deriveKey']).then(function(k){
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:bytes(f.salt),iterations:200000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['decrypt'])
+  }).then(function(k){return crypto.subtle.decrypt({name:'AES-GCM',iv:bytes(f.iv)},k,bytes(f.data))
+  }).then(function(buf){return JSON.parse(new TextDecoder().decode(buf))});
+}
+function unlock(pass,typed){
+  decrypt(prodFile,pass).then(function(rows){try{localStorage.setItem(PASS,pass)}catch(e){}setRows(rows,prodFile)},
+    function(){prod={state:'locked',wrong:typed};renderProducts()});
+}
+function loadProducts(){
+  fetch('products.json',{cache:'no-cache'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(f){
+    prodFile=f;
+    if(!f.enc){setRows(f.rows,f);return}
+    var p=null;try{p=localStorage.getItem(PASS)}catch(e){}
+    if(p)unlock(p,false);else{prod={state:'locked'};renderProducts()}
+  }).catch(function(){if(prod.state!=='ok'){prod={state:'missing'};renderProducts()}});
+}
+
+/* ---------- State ---------- */
+var KEY='warehouse-barcodes-v1';
+var history=[];
+try{history=JSON.parse(localStorage.getItem(KEY)||'[]')||[]}catch(e){history=[]}
+function saveHistory(){try{localStorage.setItem(KEY,JSON.stringify(history))}catch(e){}}
+var current=null;          // {k:kind, t:text, l:label}
+var locMode='wheel';
+
+/* Kinds are stored in English (older history entries use them); these translate for display. */
+var KIND_NL={Location:'Locatie',Chute:'Chute',Article:'Artikel',Custom:'Eigen code'};
+function kindNL(k){return KIND_NL[k]||k}
+function labelNL(l){return String(l).replace('outside known range','buiten bekend bereik').replace(/^virtual$/,'virtueel')}
+
+/* ---------- Barcode label ---------- */
+function showError(msg){var e=$('err');e.textContent=msg||'';e.hidden=!msg}
+function canvasFor(text,withText){
+  var c=document.createElement('canvas');
+  JsBarcode(c,text,{format:'CODE128',displayValue:!!withText,width:4,height:200,margin:40,fontSize:44,textMargin:10,font:'monospace',background:'#ffffff',lineColor:'#000000'});
+  return c;
+}
+function draw(item){
+  var img=$('stage-img'),c;
+  try{c=canvasFor(item.t,false)}catch(e){showError('Van deze tekst kan geen Code 128-barcode gemaakt worden.');return false}
+  img.src=c.toDataURL('image/png');img.style.maxWidth=c.width+'px';
+  img.removeAttribute('hidden');$('copy').removeAttribute('hidden');
+  $('stage-empty').hidden=true;
+  $('stage-kind').textContent=item.l?kindNL(item.k)+' · '+labelNL(item.l):kindNL(item.k);
+  $('stage-text').textContent=item.t;
+  $('stage').classList.toggle('virtual',item.k==='Location'&&/virtual|virtueel|outside known range|buiten bekend bereik/.test(item.l||''));
+  current=item;showError('');
+  return true;
+}
+/* Copy the barcode (with its text underneath) as a picture. */
+var copyT=null;
+$('copy').addEventListener('click',function(){
+  if(!current)return;
+  var btn=$('copy'),c=canvasFor(current.t,true);
+  var blob=new Promise(function(res){c.toBlob(res,'image/png')});
+  function fail(){showError('Kopiëren is hier geblokkeerd. Houd de barcode ingedrukt en kies Kopieer.')}
+  try{
+    navigator.clipboard.write([new ClipboardItem({'image/png':blob})]).then(function(){
+      showError('');btn.textContent='Gekopieerd';clearTimeout(copyT);copyT=setTimeout(function(){btn.textContent='Kopieer'},1500)},fail);
+  }catch(e){fail()}
+});
+function generate(kind,text,label,record){
+  text=String(text);
+  if(!text){showError('Typ eerst een code.');return}
+  if(!/^[\x20-\x7e]+$/.test(text)){showError('Alleen gewone letters, cijfers en leestekens kunnen in deze barcode.');return}
+  var item={k:kind,t:text,l:label||''};
+  if(!draw(item))return;
+  if(record!==false)addHistory(item);
+}
+function addHistory(item){
+  history=history.filter(function(h){return !(h.t===item.t&&h.k===item.k)});
+  history.unshift({k:item.k,t:item.t,l:item.l,ts:Date.now()});
+  history=history.slice(0,40);saveHistory();
+}
+/* Wheels: draw half a second after they stop. History only gets what the Add button sends. */
+var autoT=null,histT=null,booted=false;
+function stopAuto(){clearTimeout(autoT)}
+function auto(kind,text,label){
+  stopAuto();if(!booted)return;
+  autoT=setTimeout(function(){generate(kind,text,label,false)},380);
+}
+function addButton(id,get){
+  var b=$(id),t=null;
+  b.addEventListener('click',function(){
+    var it=get();stopAuto();generate(it.k,it.t,it.l,true);
+    b.textContent='Bewaard: '+it.t;clearTimeout(t);t=setTimeout(function(){b.textContent='Bewaar in geschiedenis'},1500);
+  });
+}
+
+/* ---------- Scroll wheel (loops round when the list has 3 or more items) ---------- */
+var H=44;
+function Wheel(title,items,onChange){
+  var col=document.createElement('div');col.className='col';
+  var h=document.createElement('h2');h.textContent=title;
+  var box=document.createElement('div');box.className='wheel';box.tabIndex=0;
+  box.setAttribute('role','listbox');box.setAttribute('aria-label',title);
+  var ul=document.createElement('ul');box.appendChild(ul);col.appendChild(h);col.appendChild(box);
+  var self={el:col,idx:0,items:[],len:1,base:0,total:1},timer=null;
+  function mark(){for(var i=0;i<ul.children.length;i++)ul.children[i].classList.toggle('sel',i%self.len===self.idx)}
+  function raw(){return Math.max(0,Math.min(Math.round(box.scrollTop/H),self.total-1))}
+  self.set=function(list,idx){
+    var n=list.length,copies=n>=3?Math.max(5,Math.ceil(60/n)|1):1;
+    self.items=list;self.len=n;self.total=n*copies;self.base=Math.floor(copies/2)*n;
+    self.idx=Math.max(0,Math.min(idx||0,n-1));
+    ul.textContent='';
+    for(var c=0;c<copies;c++)list.forEach(function(t,i){var j=c*n+i,li=document.createElement('li');li.textContent=t;li.setAttribute('role','option');
+      li.addEventListener('click',function(){box.scrollTo({top:j*H,behavior:'smooth'})});ul.appendChild(li)});
+    mark();self.sync();
+  };
+  self.sync=function(){box.scrollTop=(self.base+self.idx)*H};
+  self.step=function(d){box.scrollTo({top:(raw()+d)*H,behavior:'smooth'})};
+  self.value=function(){return self.items[self.idx]};
+  box.addEventListener('scroll',function(){
+    var i=raw()%self.len;
+    if(i!==self.idx){self.idx=i;mark()}
+    clearTimeout(timer);timer=setTimeout(function(){
+      var r=raw();if(r<self.base||r>=self.base+self.len)box.scrollTop=(self.base+r%self.len)*H;
+      onChange&&onChange()},120);
+  },{passive:true});
+  box.addEventListener('keydown',function(e){
+    if(e.key==='ArrowDown'){e.preventDefault();self.step(1)}
+    if(e.key==='ArrowUp'){e.preventDefault();self.step(-1)}
+  });
+  self.set(items,0);
+  return self;
+}
+
+/* ---------- Location picker: zone wheel plus the wheels that zone needs ---------- */
+function LocPicker(box,onChange){
+  var zoneW,parts=[],last=-1,mem={};
+  function vals(){return parts.map(function(w){return w.value()})}
+  function build(){
+    var zi=zoneW.idx;
+    if(zi!==last){
+      if(last>=0)mem[last]=parts.map(function(w){return w.idx});
+      last=zi;var z=ZONES[zi],m=mem[zi]||[];
+      parts.forEach(function(w){w.el.remove()});parts=[];
+      z.parts.forEach(function(list,i){var w=Wheel(z.cols[i],list,onChange);box.appendChild(w.el);
+        w.set(list,m[i]!=null?m[i]:(z.start?z.start[i]:0));parts.push(w)});
+    }
+    onChange();
+  }
+  zoneW=Wheel('Zone',ZONES.map(function(z){return z.id}),build);
+  box.appendChild(zoneW.el);build();
+  return{
+    zone:function(){return ZONES[zoneW.idx]},
+    code:function(){return ZONES[zoneW.idx].fmt(vals())},
+    known:function(){return ZONES[zoneW.idx].known(vals())},
+    sync:function(){zoneW.sync();parts.forEach(function(w){w.sync()})},
+    state:function(){return{z:zoneW.idx,p:parts.map(function(w){return w.idx})}},
+    restore:function(st){if(!st||typeof st.z!=='number')return;mem[st.z]=st.p||[];last=-1;zoneW.set(zoneW.items,st.z);build()}
+  };
+}
+
+/* ---------- Location view ---------- */
+var locBox=$('loc-wheels'),deprWheel,locPicker;
+function locCode(){return locMode==='depr'?deprWheel.value():locPicker.code()}
+function locKind(){if(locMode==='depr')return 'virtueel';
+  return 'Zone '+locPicker.zone().id+(locPicker.known()?'':' · buiten bekend bereik')}
+function locLabel(){if(booted)auto('Location',locCode(),locKind())}
+deprWheel=Wheel('Virtueel',DEPR,locLabel);
+$('depr-wheels').appendChild(deprWheel.el);
+locPicker=LocPicker(locBox,locLabel);
+function setLocMode(m){
+  locMode=m;
+  $('mode-wheel').setAttribute('aria-pressed',m==='wheel');$('mode-depr').setAttribute('aria-pressed',m==='depr');
+  locBox.hidden=m!=='wheel';$('depr-wheels').hidden=m!=='depr';
+  locLabel();syncWheels();
+}
+$('mode-wheel').addEventListener('click',function(){setLocMode('wheel')});
+$('mode-depr').addEventListener('click',function(){setLocMode('depr')});
+
+/* ---------- Chute view ---------- */
+var chuteWheel=Wheel('Chute',CHUTES,function(){auto('Chute',chuteWheel.value(),'')});
+$('chute-wheels').appendChild(chuteWheel.el);
+function syncWheels(){deprWheel.sync();locPicker.sync();chuteWheel.sync();if(artPicker)artPicker.sync()}
+
+addButton('loc-add',function(){return{k:'Location',t:locCode(),l:locKind()}});
+addButton('chute-add',function(){return{k:'Chute',t:chuteWheel.value(),l:''}});
+
+/* ---------- Custom view ---------- */
+$('custom-go').addEventListener('click',function(){generate('Custom',$('custom-text').value.trim(),'')});
+$('custom-text').addEventListener('keydown',function(e){if(e.key==='Enter')$('custom-go').click()});
+
+/* ---------- Article view ---------- */
+var artMode='search',artPicker=null;
+function productRow(p){
+  var b=document.createElement('button');b.type='button';b.className='row';
+  var c=document.createElement('span');c.className='c';c.textContent=p.code;
+  var n=document.createElement('span');n.className='n';n.textContent=p.name;
+  var sm=document.createElement('small');sm.textContent=p.short+' · '+p.size;n.appendChild(sm);
+  var l=document.createElement('span');l.className='l';l.textContent=p.loc;
+  b.appendChild(c);b.appendChild(n);b.appendChild(l);
+  b.addEventListener('click',function(){generate('Article',p.ean,p.name);$('stage').scrollIntoView({block:'nearest'})});
+  return b;
+}
+function note(box,cls,text){var e=document.createElement('p');e.className=cls;e.textContent=text;box.appendChild(e)}
+function nlDate(d){var m=/^(\d{4})-(\d\d)-(\d\d)/.exec(d||'');return m?m[3]+'-'+m[2]+'-'+m[1]:''}
+function renderProducts(){
+  var box=$('art-list');box.textContent='';
+  var ok=prod.state==='ok',locked=prod.state==='locked';
+  $('art-lock').hidden=!locked;$('art-forget').hidden=!(ok&&prod.enc);
+  $('art-search').parentNode.hidden=box.hidden=!ok;
+  $('q-name').hidden=$('q-code').hidden=!ok||artMode!=='search';$('art-wheels').hidden=!ok||artMode!=='loc';
+  $('art-info').textContent=ok?'Productlijst van '+nlDate(prod.updated)+' · '+PRODUCTS.length+' producten':
+    locked?(prod.wrong?'Dat wachtwoord klopt niet. Probeer het opnieuw.':''):
+    prod.state==='missing'?'Geen productlijst gevonden. Open de app één keer met internet.':'Productlijst laden…';
+  if(!ok)return;
+  if(artMode==='loc'){
+    var code=artPicker.code(),hits=PRODUCTS.filter(function(p){return p.loc===code});
+    if(hits.length){note(box,'sub','Op '+code);hits.forEach(function(p){box.appendChild(productRow(p))});return}
+    var row=code.slice(0,code.lastIndexOf('-')),near=/^[A-Z]-\d\d$/.test(row)?PRODUCTS.filter(function(p){return p.loc.indexOf(row+'-')===0}):[];
+    note(box,'none','Geen product op '+code+'.');
+    if(near.length){note(box,'sub','Zelfde rij, '+row);near.forEach(function(p){box.appendChild(productRow(p))})}
+    return;
+  }
+  var n=$('q-name').value.trim().toLowerCase(),c=$('q-code').value.trim().toLowerCase();
+  var found=PRODUCTS.filter(function(p){
+    return (!n||p.name.toLowerCase().indexOf(n)>=0||p.short.toLowerCase().indexOf(n)>=0)&&
+           (!c||p.code.indexOf(c)>=0||p.loc.toLowerCase().indexOf(c)>=0||p.ean.indexOf(c)>=0)});
+  if(!found.length){note(box,'none','Geen product gevonden. Probeer minder letters.');return}
+  found.forEach(function(p){box.appendChild(productRow(p))});
+}
+artPicker=LocPicker($('art-wheels'),function(){if(booted&&artMode==='loc')renderProducts()});
+function setArtMode(m){
+  artMode=m;
+  $('art-search').setAttribute('aria-pressed',m==='search');$('art-byloc').setAttribute('aria-pressed',m==='loc');
+  renderProducts();artPicker.sync();
+}
+$('art-search').addEventListener('click',function(){setArtMode('search')});
+$('art-byloc').addEventListener('click',function(){setArtMode('loc')});
+$('q-name').addEventListener('input',renderProducts);$('q-code').addEventListener('input',renderProducts);
+$('art-unlock').addEventListener('click',function(){var p=$('art-pass').value;if(p&&prodFile){$('art-pass').value='';unlock(p,true)}});
+$('art-pass').addEventListener('keydown',function(e){if(e.key==='Enter')$('art-unlock').click()});
+$('art-forget').addEventListener('click',function(){try{localStorage.removeItem(PASS)}catch(e){}PRODUCTS=[];prod={state:'locked'};renderProducts()});
+
+/* ---------- History view ---------- */
+function stamp(ts){var d=new Date(ts),n=new Date();var t=pad2(d.getHours())+':'+pad2(d.getMinutes());
+  return d.toDateString()===n.toDateString()?t:pad2(d.getDate())+'-'+pad2(d.getMonth()+1)+' '+t}
+function renderHistory(){
+  var box=$('hist-list');box.textContent='';
+  if(!history.length){var e=document.createElement('p');e.className='none';e.textContent='Nog geen codes. Bewaarde codes komen hier te staan.';box.appendChild(e)}
+  history.forEach(function(hh){
+    var b=document.createElement('button');b.type='button';b.className='row';
+    [['c',kindNL(hh.k)],['n',hh.l&&hh.k==='Article'?hh.l+' · '+hh.t:hh.t],['l',stamp(hh.ts)]].forEach(function(x){var s=document.createElement('span');s.className=x[0];s.textContent=x[1];b.appendChild(s)});
+    b.querySelector('.n').style.fontFamily='var(--mono)';
+    b.addEventListener('click',function(){draw({k:hh.k,t:hh.t,l:hh.l})});
+    box.appendChild(b);
+  });
+  $('hist-clear').hidden=!history.length;
+}
+$('hist-clear').addEventListener('click',function(){history=[];saveHistory();renderHistory()});
+
+/* ---------- Views ---------- */
+var VIEWS={location:'Locatiecode',chute:'Chutecode',article:'Artikelcode',custom:'Eigen code',history:'Geschiedenis'};
+function show(){
+  var name=(location.hash||'').replace('#','');if(!VIEWS[name])name='home';
+  ['home'].concat(Object.keys(VIEWS)).forEach(function(v){$('v-'+v).hidden=v!==name});
+  $('title').textContent=name==='home'?'Barcodes':VIEWS[name];
+  $('stage').hidden=name==='home';
+  showError('');stopAuto();
+  if(name==='location'||name==='chute'||name==='article')syncWheels();
+  if(booted&&name==='location')generate('Location',locCode(),locKind(),false);
+  if(booted&&name==='chute')generate('Chute',chuteWheel.value(),'',false);
+  if(name==='article')renderProducts();
+  if(name==='history')renderHistory();
+}
+document.querySelectorAll('[data-go]').forEach(function(b){b.addEventListener('click',function(){location.hash=b.getAttribute('data-go')})});
+addEventListener('hashchange',show);
+
+/* ---------- Back to the menu after 5 minutes away ---------- */
+var ACT='warehouse-barcodes-last',IDLE=5*60*1000,last=Date.now();
+try{last=+localStorage.getItem(ACT)||last}catch(e){}
+function touch(){last=Date.now()}
+function keep(){try{localStorage.setItem(ACT,String(last))}catch(e){}}
+function stale(){var old=Date.now()-last>IDLE;touch();return old}
+['pointerdown','keydown','wheel','touchmove'].forEach(function(ev){addEventListener(ev,touch,{passive:true,capture:true})});
+function wake(){if(stale()&&location.hash&&location.hash!=='#'){location.hash='';show()}}
+document.addEventListener('visibilitychange',function(){if(document.hidden){keep()}else wake()});
+addEventListener('pagehide',keep);addEventListener('pageshow',wake);addEventListener('focus',wake);
+
+/* ---------- Keep work across page updates ---------- */
+function snapshot(){return{cur:current,custom:$('custom-text').value,qn:$('q-name').value,qc:$('q-code').value,mode:locMode,
+  loc:locPicker.state(),art:artPicker.state(),artMode:artMode,chute:chuteWheel.idx}}
+function start(d){
+  d=d||{};
+  if(stale()&&location.hash){location.hash='';d={}}
+  if(d.custom)$('custom-text').value=d.custom;
+  if(d.qn)$('q-name').value=d.qn;if(d.qc)$('q-code').value=d.qc;
+  show();
+  locPicker.restore(d.loc);artPicker.restore(d.art);if(d.artMode==='loc')setArtMode('loc');
+  if(typeof d.chute==='number'){chuteWheel.set(CHUTES,d.chute)}
+  if(d.mode==='depr')setLocMode('depr');
+  booted=true;
+  if(d.cur&&d.cur.t)draw(d.cur);else show();
+  syncWheels();
+}
+var hot=window.claude&&window.claude.hot;
+if(hot&&hot.snapshot)hot.snapshot(snapshot);
+if(hot&&hot.ready)hot.ready(start);else start(hot&&hot.data);
+
+/* ---------- Product list and offline copy ---------- */
+loadProducts();
+if('serviceWorker' in navigator){
+  try{
+    navigator.serviceWorker.register('sw.js').catch(function(){});
+    navigator.serviceWorker.addEventListener('message',function(e){if(e.data&&e.data.type==='products')loadProducts()});
+  }catch(e){}
+}
+})();
+</script>
+</body>
+</html>

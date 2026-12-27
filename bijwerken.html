@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Productlijst bijwerken</title>
+<style>
+:root{--bg:#edf1e8;--surface:#fff;--ink:#17230f;--muted:#5a6950;--line:#c8d2bd;--accent:#3f7a1e;--on-accent:#fff;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f150b;--surface:#1a2313;--ink:#eaf0e3;--muted:#98a68c;--line:#2e3a24;--accent:#86c452;--on-accent:#0d1a05;--bad:#ff8a80;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f150b;--surface:#1a2313;--ink:#eaf0e3;--muted:#98a68c;--line:#2e3a24;--accent:#86c452;--on-accent:#0d1a05;--bad:#ff8a80;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.45 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:20px 16px 40px;display:flex;flex-direction:column;gap:16px}
+h1{font-size:26px;margin:0}
+h2{font-size:17px;margin:0 0 8px}
+section{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px}
+p{margin:0}.muted{color:var(--muted);font-size:14px}
+input[type=text]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 12px;width:100%}
+button{font:inherit;font-weight:700;border:0;border-radius:8px;min-height:48px;padding:0 18px;background:var(--accent);color:var(--on-accent);cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:13px;width:100%}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;white-space:nowrap}
+th{color:var(--muted);font-weight:600}
+ul{margin:0;padding-left:20px}.bad{color:var(--bad)}.good{color:var(--accent);font-weight:700}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Productlijst bijwerken</h1>
+  <p class="muted">Het Excel-bestand wordt alleen op dit apparaat gelezen. Er wordt niets verstuurd.</p>
+
+  <section>
+    <h2>1. Kies de Excel-export</h2>
+    <p class="muted">Kolommen in deze volgorde: A artikelcode, B korte omschrijving, C productnaam, D inhoud, E locatie, F EAN-code. Een kopregel mag, maar hoeft niet.</p>
+    <input type="file" id="file" accept=".xlsx,.xls,.csv" aria-label="Excel-bestand">
+  </section>
+
+  <section id="check" hidden>
+    <h2>2. Controle</h2>
+    <p id="summary"></p>
+    <ul id="problems"></ul>
+    <div class="scroll"><table id="preview"></table></div>
+  </section>
+
+  <section id="make" hidden>
+    <h2>3. Maak het productbestand</h2>
+    <label for="pass">Wachtwoord (leeg laten = niet beveiligd)</label>
+    <input type="text" id="pass" autocomplete="off" spellcheck="false">
+    <p class="muted">Met een wachtwoord is het bestand versleuteld. Collega's vullen het één keer in op hun telefoon.</p>
+    <button type="button" id="go">Download products.json</button>
+    <p id="done" class="good" hidden></p>
+  </section>
+</main>
+
+<script src="xlsx.full.min.js"></script>
+<script>
+(function(){
+'use strict';
+var $=function(id){return document.getElementById(id)};
+var rows=[];
+function cell(v){
+  if(v==null)return '';
+  if(typeof v==='number')return Number.isInteger(v)?String(v):String(v);
+  return String(v).trim();
+}
+function check(table){
+  var good=[],problems=[],seen={},dups=0,headerSkipped=false;
+  table.forEach(function(r,i){
+    var c=[0,1,2,3,4,5].map(function(k){return cell(r[k])});
+    if(!c.join(''))return;
+    var n=i+1;
+    if(!headerSkipped&&!good.length&&!/^\d+$/.test(c[0])&&!/^\d+$/.test(c[5])){headerSkipped=true;return}
+    if(!c[0]){problems.push('Rij '+n+': geen artikelcode.');return}
+    if(/e\+/i.test(c[5])||/[.,]/.test(c[5])){problems.push('Rij '+n+' ('+c[0]+'): EAN is door Excel afgekapt ('+c[5]+'). Zet de kolom op Tekst en exporteer opnieuw.');return}
+    if(!/^(\d{8}|\d{12,14})$/.test(c[5])){problems.push('Rij '+n+' ('+c[0]+'): EAN "'+c[5]+'" is geen 8, 12, 13 of 14 cijfers.');return}
+    if(seen[c[0]])dups++;seen[c[0]]=1;
+    good.push(c);
+  });
+  return{good:good,problems:problems,dups:dups};
+}
+function show(res){
+  rows=res.good;
+  $('check').hidden=false;$('make').hidden=!rows.length;$('done').hidden=true;
+  $('summary').textContent=rows.length+' producten gelezen, '+res.problems.length+' rijen overgeslagen'+(res.dups?', '+res.dups+' dubbele artikelcodes (blijven staan)':'')+'.';
+  var ul=$('problems');ul.textContent='';
+  res.problems.slice(0,25).forEach(function(t){var li=document.createElement('li');li.className='bad';li.textContent=t;ul.appendChild(li)});
+  if(res.problems.length>25){var li=document.createElement('li');li.className='bad';li.textContent='… en nog '+(res.problems.length-25)+' meer.';ul.appendChild(li)}
+  var t=$('preview');t.textContent='';
+  [['Artikelcode','Kort','Naam','Inhoud','Locatie','EAN']].concat(rows.slice(0,5)).forEach(function(r,i){
+    var tr=document.createElement('tr');r.forEach(function(v){var c=document.createElement(i?'td':'th');c.textContent=v;tr.appendChild(c)});t.appendChild(tr)});
+}
+$('file').addEventListener('change',function(){
+  var f=this.files[0];if(!f)return;
+  f.arrayBuffer().then(function(buf){
+    var wb=XLSX.read(buf,{type:'array'}),ws=wb.Sheets[wb.SheetNames[0]];
+    show(check(XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''})));
+  }).catch(function(){
+    $('check').hidden=false;$('make').hidden=true;$('summary').textContent='Dit bestand kan niet gelezen worden. Kies een .xlsx- of .csv-bestand.';
+  });
+});
+function b64(a){var s='';for(var i=0;i<a.length;i+=0x8000)s+=String.fromCharCode.apply(null,a.subarray(i,i+0x8000));return btoa(s)}
+function build(pass){
+  var d=new Date(),today=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+  var head={v:1,enc:false,updated:today,count:rows.length};
+  if(!pass){head.rows=rows;return Promise.resolve(head)}
+  var salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),enc=new TextEncoder();
+  return crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']).then(function(k){
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:200000,hash:'SHA-256'},k,{name:'AES-GCM',length:256},false,['encrypt'])
+  }).then(function(k){return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},k,enc.encode(JSON.stringify(rows)))
+  }).then(function(buf){head.enc=true;head.salt=b64(salt);head.iv=b64(iv);head.data=b64(new Uint8Array(buf));return head});
+}
+$('go').addEventListener('click',function(){
+  var pass=$('pass').value;
+  build(pass).then(function(obj){
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([JSON.stringify(obj)],{type:'application/json'}));
+    a.download='products.json';document.body.appendChild(a);a.click();a.remove();
+    $('done').hidden=false;
+    $('done').textContent='products.json is gedownload ('+rows.length+' producten, '+(pass?'beveiligd':'niet beveiligd')+'). Vervang het oude bestand op de host door dit bestand.';
+  }).catch(function(){$('done').hidden=false;$('done').className='bad';$('done').textContent='Het bestand kon niet gemaakt worden.'});
+});
+})();
+</script>
+</body>
+</html>
