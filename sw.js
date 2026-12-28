@@ -1,10 +1,12 @@
 /* Offline copy of the app. Raise the version when the list of files changes. */
-const CACHE='magazijn-barcodes-v1';
+const CACHE='magazijn-barcodes-v2';
 const FILES=['./','index.html','jsbarcode.min.js','manifest.json','icon-180.png','icon-192.png','icon-512.png','products.json'];
+/* Text recognition for the camera: big files that never change, so the saved copy is used first. */
+const BIG=['tesseract.min.js','worker.min.js','tesseract-core-lstm.wasm.js','tesseract-core-simd-lstm.wasm.js','eng.traineddata.gz'];
 
 self.addEventListener('install',e=>{
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(c=>Promise.all(FILES.map(f=>c.add(f).catch(()=>{})))));
+  e.waitUntil(caches.open(CACHE).then(c=>Promise.all(FILES.concat(BIG).map(f=>c.add(f).catch(()=>{})))));
 });
 self.addEventListener('activate',e=>{
   e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
@@ -50,5 +52,6 @@ self.addEventListener('fetch',e=>{
   const url=new URL(req.url);
   if(url.origin!==location.origin){e.respondWith(other(req));return}
   if(url.pathname.endsWith('/products.json')){e.respondWith(products(req));return}
+  if(BIG.some(f=>url.pathname.endsWith('/'+f))){e.respondWith(other(req));return}
   e.respondWith(appFile(req));
 });

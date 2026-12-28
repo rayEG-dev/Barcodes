@@ -68,7 +68,7 @@ button{cursor:pointer}
 .tile b{font:700 28px/1 var(--display);text-transform:uppercase;letter-spacing:.02em}
 .tile span{font:500 13px/1.2 var(--mono);color:var(--muted)}
 .wide{background:var(--ink);color:var(--bg);border:0;border-radius:10px;min-height:52px;font:700 22px/1 var(--display);letter-spacing:.06em;text-transform:uppercase}
-.go{background:var(--accent);color:var(--on-accent);border:0;border-radius:10px;min-height:56px;font:700 24px/1 var(--display);letter-spacing:.04em;text-transform:uppercase}
+.go{background:var(--accent);color:var(--on-accent);border:0;border-radius:10px;min-height:56px;padding:6px 10px;font:700 22px/1 var(--display);letter-spacing:.04em;text-transform:uppercase}
 .push{margin-top:auto}
 #hist-clear{background:none;color:var(--ink);border:1px solid var(--line)}
 .go small{font:600 18px/1 var(--mono);text-transform:none;letter-spacing:0;margin-left:6px}
@@ -86,8 +86,13 @@ button{cursor:pointer}
 </main>
 
 <style>
-.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
-.seg button{border:0;background:none;min-height:40px;font-weight:600}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.seg button{flex:1;border:0;background:none;min-height:40px;font-weight:600}
+#cam{display:flex;flex-direction:column;gap:8px}
+.camview{position:relative;height:170px;border-radius:10px;overflow:hidden;background:#000}
+.camview video{width:100%;height:100%;object-fit:cover;transform:scale(2)}
+.camview .aim{position:absolute;left:8%;right:8%;top:25%;bottom:25%;border:3px solid #fff;border-radius:8px;box-shadow:0 0 0 999px rgba(0,0,0,.4)}
+.camview.hit .aim{border-color:#6fdc3a}
 .seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
 .wheels{display:flex;gap:8px;flex:none}
 .col{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
@@ -107,9 +112,14 @@ button{cursor:pointer}
   <div class="seg" role="group" aria-label="Invoermethode">
     <button type="button" id="mode-wheel" aria-pressed="true">Wiel</button>
     <button type="button" id="mode-depr" aria-pressed="false">Virtueel</button>
+    <button type="button" id="mode-cam" aria-pressed="false">Camera</button>
   </div>
   <div class="wheels" id="loc-wheels"></div>
   <div class="wheels" id="depr-wheels" hidden></div>
+  <div id="cam" hidden>
+    <div class="camview" id="cam-view"><video id="cam-video" playsinline muted autoplay></video><div class="aim"></div></div>
+    <p class="hint" id="cam-status" aria-live="polite"></p>
+  </div>
   <button class="wide" type="button" data-go="">Menu</button>
   <button class="go" type="button" id="loc-add">Bewaar in geschiedenis</button>
 </main>
@@ -279,6 +289,10 @@ $('copy').addEventListener('click',function(){
       showError('');btn.textContent='Gekopieerd';clearTimeout(copyT);copyT=setTimeout(function(){btn.textContent='Kopieer'},1500)},fail);
   }catch(e){fail()}
 });
+function clearStage(){
+  current=null;$('stage-img').setAttribute('hidden','');$('copy').setAttribute('hidden','');
+  $('stage-kind').textContent='';$('stage-text').textContent='';$('stage-empty').hidden=false;$('stage').classList.remove('virtual');
+}
 function generate(kind,text,label,record){
   text=String(text);
   if(!text){showError('Typ eerst een code.');return}
@@ -302,7 +316,9 @@ function auto(kind,text,label){
 function addButton(id,get){
   var b=$(id),t=null;
   b.addEventListener('click',function(){
-    var it=get();stopAuto();generate(it.k,it.t,it.l,true);
+    var it=get();stopAuto();
+    if(!it.t){showError('Er is nog geen code gescand.');return}
+    generate(it.k,it.t,it.l,true);
     b.textContent='Bewaard: '+it.t;clearTimeout(t);t=setTimeout(function(){b.textContent='Bewaar in geschiedenis'},1500);
   });
 }
@@ -374,19 +390,137 @@ function LocPicker(box,onChange){
 
 /* ---------- Location view ---------- */
 var locBox=$('loc-wheels'),deprWheel,locPicker;
-function locCode(){return locMode==='depr'?deprWheel.value():locPicker.code()}
-function locKind(){if(locMode==='depr')return 'virtueel';
+function locCode(){return locMode==='cam'?camCode:locMode==='depr'?deprWheel.value():locPicker.code()}
+function locKind(){if(locMode==='depr')return 'virtueel';if(locMode==='cam')return camKind;
   return 'Zone '+locPicker.zone().id+(locPicker.known()?'':' · buiten bekend bereik')}
-function locLabel(){if(booted)auto('Location',locCode(),locKind())}
+function locLabel(){if(booted&&locMode!=='cam')auto('Location',locCode(),locKind())}
 deprWheel=Wheel('Virtueel',DEPR,locLabel);
 $('depr-wheels').appendChild(deprWheel.el);
 locPicker=LocPicker(locBox,locLabel);
 function setLocMode(m){
   locMode=m;
-  $('mode-wheel').setAttribute('aria-pressed',m==='wheel');$('mode-depr').setAttribute('aria-pressed',m==='depr');
-  locBox.hidden=m!=='wheel';$('depr-wheels').hidden=m!=='depr';
-  locLabel();syncWheels();
+  $('mode-wheel').setAttribute('aria-pressed',m==='wheel');$('mode-depr').setAttribute('aria-pressed',m==='depr');$('mode-cam').setAttribute('aria-pressed',m==='cam');
+  locBox.hidden=m!=='wheel';$('depr-wheels').hidden=m!=='depr';$('cam').hidden=m!=='cam';
+  if(m==='cam'){stopAuto();if(camCode)generate('Location',camCode,camKind,false);else clearStage();camStart()}else{camStop();locLabel();syncWheels()}
 }
+$('mode-cam').addEventListener('click',function(){setLocMode('cam')});
+
+/* ---------- Camera: read a printed location code from the live picture (nothing is saved) ---------- */
+var camCode='',camKind='',camStream=null,camOn=false,ocr=null,ocrLoading=null,camSeen={code:'',n:0,t:0},camStep=0;
+function camSay(t){$('cam-status').textContent=t}
+/* Which zone and wheel positions make this code, if any. */
+function findLoc(code){
+  for(var zi=0;zi<ZONES.length;zi++){
+    var z=ZONES[zi],idx=z.parts.map(function(){return 0});
+    for(;;){
+      var p=idx.map(function(v,i){return z.parts[i][v]});
+      if(z.fmt(p)===code)return{zone:z,known:z.known(p)};
+      var k=idx.length-1;
+      while(k>=0&&++idx[k]===z.parts[k].length){idx[k]=0;k--}
+      if(k<0)break;
+    }
+  }
+  return null;
+}
+var CAM_RE=[/[A-Z]-BULK-[0-9OI]{2}/g,/E\.8\.[0-9I]\.[0-9OI]{2}\.[A-F]/g,/[A-Z][-.][0-9OI]{2}[-.][0-9OI]{2}/g,/[STUV]-[0-9OI]{2}(?![-0-9OI])/g];
+function digits(tok){
+  if(/^[A-Z][-.]\d/.test(tok)&&tok.indexOf('E.8.')!==0)tok=tok.replace(/\./g,'-');
+  var m=/^([A-Z]-BULK-|E\.8\.|[A-Z]-)(.*)$/.exec(tok);if(!m)return tok;
+  var rest=m[2],tail='';
+  if(m[1]==='E.8.'){tail=rest.slice(-1);rest=rest.slice(0,-1)}
+  return m[1]+rest.replace(/O/g,'0').replace(/I/g,'1')+tail;
+}
+function readCodes(text){
+  var out=[];
+  String(text).toUpperCase().split('\n').forEach(function(line){
+    line=line.replace(/\s+/g,'');
+    CAM_RE.forEach(function(re){(line.match(re)||[]).forEach(function(tok){
+      var code=digits(tok),hit=findLoc(code);
+      if(hit&&hit.zone.id!=='Ab')out.push({code:code,hit:hit});
+    })});
+  });
+  return out;
+}
+function loadScript(src){return new Promise(function(ok,no){var e=document.createElement('script');e.src=src;e.onload=ok;e.onerror=no;document.head.appendChild(e)})}
+function ocrReady(){
+  if(ocr)return Promise.resolve(ocr);
+  if(!ocrLoading){
+    var base=new URL('.',location.href).href;
+    ocrLoading=loadScript('tesseract.min.js').then(function(){
+      return Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base,langPath:base,gzip:true,workerBlobURL:false});
+    }).then(function(w){
+      return w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.',tessedit_pageseg_mode:'11'}).then(function(){ocr=w;return w});
+    });
+    ocrLoading.catch(function(){ocrLoading=null});
+  }
+  return ocrLoading;
+}
+var camCanvas=document.createElement('canvas');
+function camFrame(){
+  var v=$('cam-video'),box=$('cam-view'),vw=v.videoWidth,vh=v.videoHeight;
+  if(!vw||!vh)return null;
+  var cw=box.clientWidth,ch=box.clientHeight,sc=Math.max(cw/vw,ch/vh)*2;   /* 2 = the zoom set in the stylesheet */
+  var visW=cw/sc,visH=ch/sc,sx=(vw-visW)/2+visW*.08,sy=(vh-visH)/2+visH*.25,sw=visW*.84,sh=visH*.5;
+  var W=900,Hh=Math.round(W*sh/sw);camCanvas.width=W;camCanvas.height=Hh;
+  var g=camCanvas.getContext('2d',{willReadFrequently:true});
+  g.imageSmoothingQuality='high';g.drawImage(v,sx,sy,sw,sh,0,0,W,Hh);
+  /* Grey picture for the reader, in four takes that rotate: plain grey, brightest colour channel
+     (turns a coloured background light), and each of those again keeping only the darkest ink,
+     which is what reads a code printed across the photo strip. */
+  var im=g.getImageData(0,0,W,Hh),d=im.data,lo=255,hi=0,i,val;
+  camStep=(camStep+1)%4;
+  var useMax=camStep%2===1,ink=camStep>=2;
+  for(i=0;i<d.length;i+=4){
+    val=useMax?Math.max(d[i],d[i+1],d[i+2]):(d[i]*.3+d[i+1]*.59+d[i+2]*.11);
+    d[i]=val;if(val<lo)lo=val;if(val>hi)hi=val;
+  }
+  var span=Math.max(1,hi-lo);
+  for(i=0;i<d.length;i+=4){val=(d[i]-lo)*255/span;if(ink)val=val<100?0:255;d[i]=d[i+1]=d[i+2]=val}
+  g.putImageData(im,0,0);
+  return camCanvas;
+}
+function camTick(){
+  if(!camOn)return;
+  var frame=camFrame();
+  if(!frame||!ocr){setTimeout(camTick,200);return}
+  ocr.recognize(frame).then(function(r){
+    if(!camOn)return;
+    var found=readCodes(r.data.text),now=Date.now();
+    if(found.length){
+      var f=found[0];
+      if(camSeen.code===f.code&&now-camSeen.t<3000)camSeen.n++;else camSeen={code:f.code,n:1};
+      camSeen.t=now;
+      /* The same code has to be read twice before it counts. */
+      if(camSeen.n>=2&&f.code!==camCode){
+        camCode=f.code;camKind='Zone '+f.hit.zone.id+(f.hit.known?'':' · buiten bekend bereik');
+        generate('Location',camCode,camKind,false);
+        $('cam-view').classList.add('hit');setTimeout(function(){$('cam-view').classList.remove('hit')},600);
+        camSay('Gevonden: '+camCode+'. Richt op de volgende code om verder te gaan.');
+      }
+    }
+    setTimeout(camTick,120);
+  },function(){setTimeout(camTick,500)});
+}
+function camStart(){
+  if(camOn)return;
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){camSay('De camera werkt hier niet. Open de app via het eigen webadres.');return}
+  camOn=true;camSay('Camera starten…');
+  navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}}).then(function(st){
+    if(!camOn){st.getTracks().forEach(function(t){t.stop()});return}
+    camStream=st;var v=$('cam-video');v.srcObject=st;var pl=v.play();if(pl&&pl.catch)pl.catch(function(){});
+    camSay(ocr?'Richt het kader op de locatiecode.':'Tekstherkenning laden… De eerste keer duurt dit even.');
+    return ocrReady().then(function(){if(camOn){camSay(camCode?'Gevonden: '+camCode+'. Richt op de volgende code om verder te gaan.':'Richt het kader op de locatiecode.');camTick()}},
+      function(){camSay('De tekstherkenning kon niet geladen worden. Open de app één keer met internet.')});
+  },function(){camOn=false;camSay('Geen toegang tot de camera. Sta de camera toe voor deze app en tik opnieuw op Camera.')});
+}
+function camStop(){
+  camOn=false;camSeen={code:'',n:0,t:0};
+  if(camStream){camStream.getTracks().forEach(function(t){t.stop()});camStream=null}
+  $('cam-video').srcObject=null;
+}
+document.addEventListener('visibilitychange',function(){
+  if(document.hidden)camStop();else if(locMode==='cam'&&!$('v-location').hidden)camStart();
+});
 $('mode-wheel').addEventListener('click',function(){setLocMode('wheel')});
 $('mode-depr').addEventListener('click',function(){setLocMode('depr')});
 
@@ -479,8 +613,9 @@ function show(){
   $('title').textContent=name==='home'?'Barcodes':VIEWS[name];
   $('stage').hidden=name==='home';
   showError('');stopAuto();
+  if(name!=='location')camStop();else if(locMode==='cam')camStart();
   if(name==='location'||name==='chute'||name==='article')syncWheels();
-  if(booted&&name==='location')generate('Location',locCode(),locKind(),false);
+  if(booted&&name==='location'){if(locCode())generate('Location',locCode(),locKind(),false);else clearStage()}
   if(booted&&name==='chute')generate('Chute',chuteWheel.value(),'',false);
   if(name==='article')renderProducts();
   if(name==='history')renderHistory();
