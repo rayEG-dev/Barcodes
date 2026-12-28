@@ -88,6 +88,7 @@ button{cursor:pointer}
 <style>
 .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
 .seg button{flex:1;border:0;background:none;min-height:40px;font-weight:600}
+#cam-slot-art{flex:none}
 #cam{display:flex;flex-direction:column;gap:8px}
 .camview{position:relative;height:170px;border-radius:10px;overflow:hidden;background:#000}
 .camview video{width:100%;height:100%;object-fit:cover;transform:scale(2)}
@@ -116,9 +117,11 @@ button{cursor:pointer}
   </div>
   <div class="wheels" id="loc-wheels"></div>
   <div class="wheels" id="depr-wheels" hidden></div>
-  <div id="cam" hidden>
-    <div class="camview" id="cam-view"><video id="cam-video" playsinline muted autoplay></video><div class="aim"></div></div>
-    <p class="hint" id="cam-status" aria-live="polite"></p>
+  <div id="cam-slot-loc" hidden>
+    <div id="cam">
+      <div class="camview" id="cam-view"><video id="cam-video" playsinline muted autoplay></video><div class="aim"></div></div>
+      <p class="hint" id="cam-status" aria-live="polite"></p>
+    </div>
   </div>
   <button class="wide" type="button" data-go="">Menu</button>
   <button class="go" type="button" id="loc-add">Bewaar in geschiedenis</button>
@@ -155,9 +158,11 @@ button{cursor:pointer}
   <div class="seg" role="group" aria-label="Product zoeken">
     <button type="button" id="art-search" aria-pressed="true">Zoeken</button>
     <button type="button" id="art-byloc" aria-pressed="false">Op locatie</button>
+    <button type="button" id="art-cam" aria-pressed="false">Camera</button>
   </div>
   <input class="field" id="q-name" autocomplete="off" spellcheck="false" placeholder="Vul naam in…" aria-label="Zoek op naam">
   <div class="wheels compact" id="art-wheels" hidden></div>
+  <div id="cam-slot-art" hidden></div>
   <div class="list" id="art-list"></div>
   <input class="field" id="q-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Vul code in…" aria-label="Zoek op artikelcode, locatie of EAN">
   <div id="art-lock" hidden>
@@ -168,6 +173,7 @@ button{cursor:pointer}
   <p class="hint" id="art-info"></p>
   <button class="link" type="button" id="art-forget" hidden>Wachtwoord vergeten op dit toestel</button>
   <button class="wide" type="button" data-go="">Menu</button>
+  <button class="go" type="button" id="art-add" hidden>Bewaar in geschiedenis</button>
 </main>
 
 <main class="view" id="v-history" hidden>
@@ -220,9 +226,11 @@ var DEPR=['A1','E-11-01'];
 var CHUTES=range(1,40).concat(range(60,66));
 
 /* ---------- Products: loaded from products.json, which sits next to this file ---------- */
-var PRODUCTS=[],prod={state:'loading'},prodFile=null,PASS='magazijn-barcodes-pass';
+var PRODUCTS=[],byCode=Object.create(null),hasNames=false,hasLocs=false,prod={state:'loading'},prodFile=null,PASS='magazijn-barcodes-pass';
 function setRows(rows,f){
   PRODUCTS=rows.map(function(r){return{code:String(r[0]),short:r[1]||'',name:r[2]||'',size:r[3]||'',loc:r[4]||'',ean:String(r[5])}});
+  byCode=Object.create(null);hasNames=hasLocs=false;
+  PRODUCTS.forEach(function(q){if(!byCode[q.code])byCode[q.code]=q;if(q.name)hasNames=true;if(q.loc)hasLocs=true});
   prod={state:'ok',updated:f.updated,enc:!!f.enc};renderProducts();
 }
 function bytes(b64){var b=atob(b64),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
@@ -400,13 +408,13 @@ locPicker=LocPicker(locBox,locLabel);
 function setLocMode(m){
   locMode=m;
   $('mode-wheel').setAttribute('aria-pressed',m==='wheel');$('mode-depr').setAttribute('aria-pressed',m==='depr');$('mode-cam').setAttribute('aria-pressed',m==='cam');
-  locBox.hidden=m!=='wheel';$('depr-wheels').hidden=m!=='depr';$('cam').hidden=m!=='cam';
-  if(m==='cam'){stopAuto();if(camCode)generate('Location',camCode,camKind,false);else clearStage();camStart()}else{camStop();locLabel();syncWheels()}
+  locBox.hidden=m!=='wheel';$('depr-wheels').hidden=m!=='depr';$('cam-slot-loc').hidden=m!=='cam';
+  if(m==='cam'){stopAuto();if(camCode)generate('Location',camCode,camKind,false);else clearStage();camStart('loc')}else{camStop();locLabel();syncWheels()}
 }
 $('mode-cam').addEventListener('click',function(){setLocMode('cam')});
 
 /* ---------- Camera: read a printed location code from the live picture (nothing is saved) ---------- */
-var camCode='',camKind='',camStream=null,camOn=false,ocr=null,ocrLoading=null,camSeen={code:'',n:0,t:0},camStep=0;
+var camCode='',camKind='',camStream=null,camOn=false,ocr=null,ocrLoading=null,camSeen={code:'',n:0,t:0},camStep=0,camTarget='loc',ocrSet='',artCam={code:'',ean:'',label:''};
 function camSay(t){$('cam-status').textContent=t}
 /* Which zone and wheel positions make this code, if any. */
 function findLoc(code){
@@ -449,7 +457,7 @@ function ocrReady(){
     ocrLoading=loadScript('tesseract.min.js').then(function(){
       return Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base,langPath:base,gzip:true,workerBlobURL:false});
     }).then(function(w){
-      return w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.',tessedit_pageseg_mode:'11'}).then(function(){ocr=w;return w});
+      return w.setParameters({tessedit_char_whitelist:WL_LOC,tessedit_pageseg_mode:'11'}).then(function(){ocr=w;ocrSet='loc';return w});
     });
     ocrLoading.catch(function(){ocrLoading=null});
   }
@@ -498,6 +506,60 @@ function camPrep(im){
   camG.putImageData(im,0,0);
   return camCanvas;
 }
+/* Article labels: find the number printed after "Artikelnr" and check it against the product list. */
+function readArticle(data){
+  var words=(data.words&&data.words.length)?data.words.map(function(w){return{t:String(w.text||''),c:w.confidence,b:w.bbox}}):
+    String(data.text||'').split(/\s+/).map(function(t){return{t:t,c:90,b:null}});
+  var anchors=[],nums=[];
+  if(window.CAM_DEBUG)console.log('CAM '+camStep+' '+words.map(function(w){return w.t+'~'+Math.round(w.c)+(w.b?'h'+(w.b.y1-w.b.y0):'')}).join('  '));
+  words.forEach(function(w,i){
+    var up=w.t.toUpperCase();
+    if(/ART.?KEL|KELNR|TIKELN/.test(up))anchors.push({w:w,i:i});
+    var m=/(\d{5,9})[.:]?$/.exec(up.replace(/O/g,'0'));
+    if(m&&byCode[m[1]]&&/^[A-Z.:]*\d{5,9}[.:]?$/.test(up.replace(/O/g,'0')))nums.push({code:m[1],w:w,i:i});
+  });
+  if(!nums.length)return null;
+  function size(N){
+    /* Small digits get misread (a 9 turns into an 8), so a number has to be big enough in the picture. */
+    return N.w.b&&N.w.b.y1-N.w.b.y0<30?{small:true}:N;
+  }
+  /* Best: a number on the same line as, and to the right of, the word Artikelnr. */
+  for(var a=0;a<anchors.length;a++)for(var k=0;k<nums.length;k++){
+    var A=anchors[a],N=nums[k];
+    if(A.i===N.i)return size(N);
+    if(A.w.b&&N.w.b){
+      var h=A.w.b.y1-A.w.b.y0,mid=(N.w.b.y0+N.w.b.y1)/2;
+      if(N.w.b.x0>=A.w.b.x0&&mid>A.w.b.y0-h*.6&&mid<A.w.b.y1+h*.6&&N.w.c>=55)return size(N);
+    }else if(!A.w.b&&N.i===A.i+1)return N;
+  }
+  /* Without the word in view: only a single, clearly read number that is in the product list. */
+  return nums.length===1&&nums[0].w.c>=85?size(nums[0]):null;
+}
+/* How many characters differ between two codes of the same length (99 when the lengths differ). */
+function differ(a,b){if(a.length!==b.length)return 99;var n=0;for(var i=0;i<a.length;i++)if(a[i]!==b[i])n++;return n}
+/* The reads of the last 3.5 seconds decide. A code counts when it was read at least twice and nothing else was read
+   in between. Reads of the code already on screen are ignored only when the new code is clearly a
+   different one (two or more characters apart), so a one-digit misread can never slip through. */
+var camReads=[];
+function camDecide(code,current){
+  var now=Date.now();
+  camReads.push({code:code,t:now});
+  camReads=camReads.filter(function(r){return now-r.t<3500}).slice(-12);
+  if(!code||code===current)return{};
+  var n=0,clash='';
+  camReads.forEach(function(r){
+    if(r.code===code)n++;
+    else if(r.code&&!(r.code===current&&differ(r.code,code)>=2))clash=r.code;
+  });
+  if(clash)return{clash:clash};
+  return n>=2?{ok:true}:{};
+}
+function camHit(){$('cam-view').classList.add('hit');setTimeout(function(){$('cam-view').classList.remove('hit')},600)}
+function camAim(){return camTarget==='art'?'Richt het kader op de regel "Artikelnr." met het nummer erachter.':'Richt het kader op de locatiecode.'}
+function camFound(){
+  if(camTarget==='art')return artCam.code?'Gevonden: artikel '+artCam.code+'. Controleer het nummer en richt dan op het volgende etiket.':'';
+  return camCode?'Gevonden: '+camCode+'. Richt op de volgende code om verder te gaan.':'';
+}
 function camTick(){
   if(!camOn)return;
   if(!ocr){setTimeout(camTick,200);return}
@@ -508,42 +570,59 @@ function camTick(){
   }).then(function(r){
     if(!r)return;
     if(!camOn)return;
-    var found=readCodes(r.data.text),now=Date.now();
-    if(found.length){
-      var f=found[0];
-      if(camSeen.code===f.code&&now-camSeen.t<3000)camSeen.n++;else camSeen={code:f.code,n:1};
-      camSeen.t=now;
-      /* The same code has to be read twice before it counts. */
-      if(camSeen.n>=2&&f.code!==camCode){
-        camCode=f.code;camKind='Zone '+f.hit.zone.id+(f.hit.known?'':' · buiten bekend bereik');
+    var code='',hit=null,small=false;
+    if(camTarget==='art'){var a=readArticle(r.data);if(a&&a.small)small=true;else if(a)code=a.code}
+    else{var found=readCodes(r.data.text);if(found.length){code=found[0].code;hit=found[0].hit}}
+    var cur=camTarget==='art'?artCam.code:camCode,d=camDecide(code,cur);
+    if(window.CAM_DEBUG&&camTarget==='loc')console.log('CAM '+camStep+' ['+code+'] '+JSON.stringify(d)+' '+String(r.data.text).replace(/\s+/g,' ').slice(0,90));
+    if(d.ok){
+      camReads=[];
+      if(camTarget==='art'){
+        var q=byCode[code];artCam={code:code,ean:q.ean,label:q.name||q.code};
+        generate('Article',q.ean,artCam.label,false);
+      }else{
+        camCode=code;camKind='Zone '+hit.zone.id+(hit.known?'':' · buiten bekend bereik');
         generate('Location',camCode,camKind,false);
-        $('cam-view').classList.add('hit');setTimeout(function(){$('cam-view').classList.remove('hit')},600);
-        camSay('Gevonden: '+camCode+'. Richt op de volgende code om verder te gaan.');
       }
-    }
+      camHit();camSay(camFound());
+    }else if(d.clash)camSay('Twijfel tussen '+code+' en '+d.clash+'. Houd de telefoon dichterbij en stil.');
+    else if(small)camSay('Het nummer is te klein om zeker te lezen. Houd de telefoon dichterbij.');
     setTimeout(camTick,30);
   },function(){setTimeout(camTick,500)});
 }
-function camStart(){
-  if(camOn)return;
+var WL_LOC='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.',WL_ART='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.,:';
+function camStart(target){
+  target=target||'loc';
+  if(camOn&&camTarget===target)return;
+  if(camOn)camStop();
+  camTarget=target;
+  $(target==='art'?'cam-slot-art':'cam-slot-loc').appendChild($('cam'));
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){camSay('De camera werkt hier niet. Open de app via het eigen webadres.');return}
   camOn=true;camSay('Camera starten…');
   navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}}).then(function(st){
-    if(!camOn){st.getTracks().forEach(function(t){t.stop()});return}
+    if(!camOn||camTarget!==target){st.getTracks().forEach(function(t){t.stop()});return}
     camStream=st;var v=$('cam-video');v.srcObject=st;var pl=v.play();if(pl&&pl.catch)pl.catch(function(){});
-    camSay(ocr?'Richt het kader op de locatiecode.':'Tekstherkenning laden… De eerste keer duurt dit even.');
-    return ocrReady().then(function(){if(camOn){camSay(camCode?'Gevonden: '+camCode+'. Richt op de volgende code om verder te gaan.':'Richt het kader op de locatiecode.');camTick()}},
+    camSay(ocr?camAim():'Tekstherkenning laden… De eerste keer duurt dit even.');
+    return ocrReady().then(function(w){
+      if(ocrSet===target)return;
+      return w.setParameters({tessedit_char_whitelist:target==='art'?WL_ART:WL_LOC}).then(function(){ocrSet=target});
+    }).then(function(){if(camOn&&camTarget===target){camSay(camFound()||camAim());camTick()}},
       function(){camSay('De tekstherkenning kon niet geladen worden. Open de app één keer met internet.')});
   },function(){camOn=false;camSay('Geen toegang tot de camera. Sta de camera toe voor deze app en tik opnieuw op Camera.')});
 }
 function camStop(){
-  camOn=false;camSeen={code:'',n:0,t:0};
+  camOn=false;camReads=[];
   if(camStream){camStream.getTracks().forEach(function(t){t.stop()});camStream=null}
   $('cam-video').srcObject=null;
 }
-document.addEventListener('visibilitychange',function(){
-  if(document.hidden)camStop();else if(locMode==='cam'&&!$('v-location').hidden)camStart();
-});
+/* Which camera, if any, the screen that is showing now wants. */
+function camWanted(){
+  if(!$('v-location').hidden&&locMode==='cam')return 'loc';
+  if(!$('v-article').hidden&&artMode==='cam'&&prod.state==='ok')return 'art';
+  return null;
+}
+function camSyncView(){var w=camWanted();if(w)camStart(w);else camStop()}
+document.addEventListener('visibilitychange',function(){if(document.hidden)camStop();else camSyncView()});
 $('mode-wheel').addEventListener('click',function(){setLocMode('wheel')});
 $('mode-depr').addEventListener('click',function(){setLocMode('depr')});
 
@@ -560,50 +639,71 @@ $('custom-go').addEventListener('click',function(){generate('Custom',$('custom-t
 $('custom-text').addEventListener('keydown',function(e){if(e.key==='Enter')$('custom-go').click()});
 
 /* ---------- Article view ---------- */
-var artMode='search',artPicker=null;
+var artMode='search',artPicker=null,artShown='';
+function artLabel(p){return p.name||p.code}
 function productRow(p){
   var b=document.createElement('button');b.type='button';b.className='row';
   var c=document.createElement('span');c.className='c';c.textContent=p.code;
-  var n=document.createElement('span');n.className='n';n.textContent=p.name;
-  var sm=document.createElement('small');sm.textContent=p.short+' · '+p.size;n.appendChild(sm);
+  var n=document.createElement('span');n.className='n';n.textContent=p.name||'EAN '+p.ean;
+  var extra=[p.short,p.size].filter(Boolean).join(' · ');
+  if(extra){var sm=document.createElement('small');sm.textContent=extra;n.appendChild(sm)}
   var l=document.createElement('span');l.className='l';l.textContent=p.loc;
   b.appendChild(c);b.appendChild(n);b.appendChild(l);
-  b.addEventListener('click',function(){generate('Article',p.ean,p.name);$('stage').scrollIntoView({block:'nearest'})});
+  b.addEventListener('click',function(){generate('Article',p.ean,artLabel(p));$('stage').scrollIntoView({block:'nearest'})});
   return b;
 }
 function note(box,cls,text){var e=document.createElement('p');e.className=cls;e.textContent=text;box.appendChild(e)}
 function nlDate(d){var m=/^(\d{4})-(\d\d)-(\d\d)/.exec(d||'');return m?m[3]+'-'+m[2]+'-'+m[1]:''}
+var MAX_ROWS=50;
 function renderProducts(){
   var box=$('art-list');box.textContent='';
   var ok=prod.state==='ok',locked=prod.state==='locked';
+  if(ok&&!hasLocs&&artMode==='loc')artMode='search';
+  ['search','loc','cam'].forEach(function(m){$(m==='search'?'art-search':m==='loc'?'art-byloc':'art-cam').setAttribute('aria-pressed',artMode===m)});
   $('art-lock').hidden=!locked;$('art-forget').hidden=!(ok&&prod.enc);
-  $('art-search').parentNode.hidden=box.hidden=!ok;
-  $('q-name').hidden=$('q-code').hidden=!ok||artMode!=='search';$('art-wheels').hidden=!ok||artMode!=='loc';
+  $('art-search').parentNode.hidden=!ok;$('art-byloc').hidden=!hasLocs;
+  box.hidden=!ok||artMode==='cam';
+  $('q-name').hidden=!ok||artMode!=='search'||!hasNames;$('q-code').hidden=!ok||artMode!=='search';
+  $('art-wheels').hidden=!ok||artMode!=='loc';$('cam-slot-art').hidden=!ok||artMode!=='cam';$('art-add').hidden=!ok||artMode!=='cam';
   $('art-info').textContent=ok?'Productlijst van '+nlDate(prod.updated)+' · '+PRODUCTS.length+' producten':
     locked?(prod.wrong?'Dat wachtwoord klopt niet. Probeer het opnieuw.':''):
     prod.state==='missing'?'Geen productlijst gevonden. Open de app één keer met internet.':'Productlijst laden…';
-  if(!ok)return;
+  if(!ok||artMode==='cam')return;
+  var i,p;
   if(artMode==='loc'){
     var code=artPicker.code(),hits=PRODUCTS.filter(function(p){return p.loc===code});
-    if(hits.length){note(box,'sub','Op '+code);hits.forEach(function(p){box.appendChild(productRow(p))});return}
+    if(hits.length){note(box,'sub','Op '+code);hits.slice(0,MAX_ROWS).forEach(function(p){box.appendChild(productRow(p))});return}
     var row=code.slice(0,code.lastIndexOf('-')),near=/^[A-Z]-\d\d$/.test(row)?PRODUCTS.filter(function(p){return p.loc.indexOf(row+'-')===0}):[];
     note(box,'none','Geen product op '+code+'.');
-    if(near.length){note(box,'sub','Zelfde rij, '+row);near.forEach(function(p){box.appendChild(productRow(p))})}
+    if(near.length){note(box,'sub','Zelfde rij, '+row);near.slice(0,MAX_ROWS).forEach(function(p){box.appendChild(productRow(p))})}
     return;
   }
-  var n=$('q-name').value.trim().toLowerCase(),c=$('q-code').value.trim().toLowerCase();
-  var found=PRODUCTS.filter(function(p){
-    return (!n||p.name.toLowerCase().indexOf(n)>=0||p.short.toLowerCase().indexOf(n)>=0)&&
-           (!c||p.code.indexOf(c)>=0||p.loc.toLowerCase().indexOf(c)>=0||p.ean.indexOf(c)>=0)});
-  if(!found.length){note(box,'none','Geen product gevonden. Probeer minder letters.');return}
+  var n=$('q-name').hidden?'':$('q-name').value.trim().toLowerCase(),c=$('q-code').value.trim().toLowerCase();
+  if(!n&&!c&&PRODUCTS.length>MAX_ROWS){note(box,'none',hasNames?'Typ een artikelcode of naam om te zoeken.':'Typ een artikelcode om te zoeken.');return}
+  /* A code typed in full shows its barcode straight away. */
+  if(c&&byCode[c]&&artShown!==c){artShown=c;generate('Article',byCode[c].ean,artLabel(byCode[c]),false)}
+  if(!c)artShown='';
+  function nameOk(p){return !n||p.name.toLowerCase().indexOf(n)>=0||p.short.toLowerCase().indexOf(n)>=0}
+  var first=[],rest=[],more=false;
+  for(i=0;i<PRODUCTS.length;i++){
+    p=PRODUCTS[i];if(!nameOk(p))continue;
+    if(!c||p.code.indexOf(c)===0){if(first.length<MAX_ROWS)first.push(p);else{more=true;break}}
+    else if(rest.length<MAX_ROWS&&(p.code.indexOf(c)>0||p.loc.toLowerCase().indexOf(c)>=0||p.ean.indexOf(c)>=0))rest.push(p);
+  }
+  var found=first.concat(rest);if(found.length>MAX_ROWS){found=found.slice(0,MAX_ROWS);more=true}
+  if(!found.length){note(box,'none','Geen product gevonden. Controleer de code.');return}
   found.forEach(function(p){box.appendChild(productRow(p))});
+  if(more)note(box,'none','Er zijn meer resultaten. Typ verder om te verfijnen.');
 }
 artPicker=LocPicker($('art-wheels'),function(){if(booted&&artMode==='loc')renderProducts()});
 function setArtMode(m){
   artMode=m;
-  $('art-search').setAttribute('aria-pressed',m==='search');$('art-byloc').setAttribute('aria-pressed',m==='loc');
   renderProducts();artPicker.sync();
+  if(artMode==='cam'){if(artCam.code)generate('Article',artCam.ean,artCam.label,false);else clearStage()}
+  camSyncView();
 }
+$('art-cam').addEventListener('click',function(){setArtMode('cam')});
+addButton('art-add',function(){return{k:'Article',t:artCam.ean,l:artCam.label}});
 $('art-search').addEventListener('click',function(){setArtMode('search')});
 $('art-byloc').addEventListener('click',function(){setArtMode('loc')});
 $('q-name').addEventListener('input',renderProducts);$('q-code').addEventListener('input',renderProducts);
@@ -636,12 +736,12 @@ function show(){
   $('title').textContent=name==='home'?'Barcodes':VIEWS[name];
   $('stage').hidden=name==='home';
   showError('');stopAuto();
-  if(name!=='location')camStop();else if(locMode==='cam')camStart();
   if(name==='location'||name==='chute'||name==='article')syncWheels();
   if(booted&&name==='location'){if(locCode())generate('Location',locCode(),locKind(),false);else clearStage()}
   if(booted&&name==='chute')generate('Chute',chuteWheel.value(),'',false);
   if(name==='article')renderProducts();
   if(name==='history')renderHistory();
+  camSyncView();
 }
 document.querySelectorAll('[data-go]').forEach(function(b){b.addEventListener('click',function(){location.hash=b.getAttribute('data-go')})});
 addEventListener('hashchange',show);
