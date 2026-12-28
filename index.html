@@ -68,7 +68,7 @@ button{cursor:pointer}
 .tile b{font:700 28px/1 var(--display);text-transform:uppercase;letter-spacing:.02em}
 .tile span{font:500 13px/1.2 var(--mono);color:var(--muted)}
 .wide{background:var(--ink);color:var(--bg);border:0;border-radius:10px;min-height:52px;font:700 22px/1 var(--display);letter-spacing:.06em;text-transform:uppercase}
-.go{background:var(--accent);color:var(--on-accent);border:0;border-radius:10px;min-height:56px;padding:6px 10px;font:700 22px/1 var(--display);letter-spacing:.04em;text-transform:uppercase}
+.go{background:var(--accent);color:var(--on-accent);border:0;border-radius:10px;min-height:56px;font:700 24px/1 var(--display);letter-spacing:.04em;text-transform:uppercase}
 .push{margin-top:auto}
 #hist-clear{background:none;color:var(--ink);border:1px solid var(--line)}
 .go small{font:600 18px/1 var(--mono);text-transform:none;letter-spacing:0;margin-left:6px}
@@ -455,19 +455,38 @@ function ocrReady(){
   }
   return ocrLoading;
 }
-var camCanvas=document.createElement('canvas');
-function camFrame(){
+var camCanvas=document.createElement('canvas'),camG=null;
+/* Draw the framed part of the live picture and say how sharp it is (sum of brightness steps between neighbours). */
+function camGrab(){
   var v=$('cam-video'),box=$('cam-view'),vw=v.videoWidth,vh=v.videoHeight;
   if(!vw||!vh)return null;
   var cw=box.clientWidth,ch=box.clientHeight,sc=Math.max(cw/vw,ch/vh)*2;   /* 2 = the zoom set in the stylesheet */
   var visW=cw/sc,visH=ch/sc,sx=(vw-visW)/2+visW*.08,sy=(vh-visH)/2+visH*.25,sw=visW*.84,sh=visH*.5;
-  var W=900,Hh=Math.round(W*sh/sw);camCanvas.width=W;camCanvas.height=Hh;
-  var g=camCanvas.getContext('2d',{willReadFrequently:true});
-  g.imageSmoothingQuality='high';g.drawImage(v,sx,sy,sw,sh,0,0,W,Hh);
+  var W=900,Hh=Math.round(W*sh/sw);
+  if(camCanvas.width!==W||camCanvas.height!==Hh){camCanvas.width=W;camCanvas.height=Hh;camG=null}
+  if(!camG)camG=camCanvas.getContext('2d',{willReadFrequently:true});
+  camG.imageSmoothingQuality='high';camG.drawImage(v,sx,sy,sw,sh,0,0,W,Hh);
+  var im=camG.getImageData(0,0,W,Hh),d=im.data,sharp=0,step=W*4*3;
+  for(var y=0;y<d.length;y+=step)for(var i=y+12,end=y+W*4;i<end;i+=12)sharp+=Math.abs(d[i+1]-d[i-11]);
+  return{im:im,sharp:sharp};
+}
+/* A shaking hand blurs most frames. Look at a few in a row and keep the sharpest one. */
+function camBest(){
+  return new Promise(function(done){
+    var best=null,n=0;
+    (function next(){
+      if(!camOn){done(null);return}
+      var f=camGrab();
+      if(f&&(!best||f.sharp>best.sharp))best=f;
+      if(++n>=5)done(best);else setTimeout(next,45);
+    })();
+  });
+}
+function camPrep(im){
   /* Grey picture for the reader, in four takes that rotate: plain grey, brightest colour channel
      (turns a coloured background light), and each of those again keeping only the darkest ink,
      which is what reads a code printed across the photo strip. */
-  var im=g.getImageData(0,0,W,Hh),d=im.data,lo=255,hi=0,i,val;
+  var d=im.data,lo=255,hi=0,i,val;
   camStep=(camStep+1)%4;
   var useMax=camStep%2===1,ink=camStep>=2;
   for(i=0;i<d.length;i+=4){
@@ -476,14 +495,18 @@ function camFrame(){
   }
   var span=Math.max(1,hi-lo);
   for(i=0;i<d.length;i+=4){val=(d[i]-lo)*255/span;if(ink)val=val<100?0:255;d[i]=d[i+1]=d[i+2]=val}
-  g.putImageData(im,0,0);
+  camG.putImageData(im,0,0);
   return camCanvas;
 }
 function camTick(){
   if(!camOn)return;
-  var frame=camFrame();
-  if(!frame||!ocr){setTimeout(camTick,200);return}
-  ocr.recognize(frame).then(function(r){
+  if(!ocr){setTimeout(camTick,200);return}
+  camBest().then(function(f){
+    if(!camOn)return null;
+    if(!f){setTimeout(camTick,200);return null}
+    return ocr.recognize(camPrep(f.im));
+  }).then(function(r){
+    if(!r)return;
     if(!camOn)return;
     var found=readCodes(r.data.text),now=Date.now();
     if(found.length){
@@ -498,7 +521,7 @@ function camTick(){
         camSay('Gevonden: '+camCode+'. Richt op de volgende code om verder te gaan.');
       }
     }
-    setTimeout(camTick,120);
+    setTimeout(camTick,30);
   },function(){setTimeout(camTick,500)});
 }
 function camStart(){
